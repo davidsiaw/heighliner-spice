@@ -42,8 +42,9 @@ restore reliably, so `db_save` costs one command and makes the step reversible:
 heighliner db_save before-i-try-this
 ```
 
-Restarting the application does not require `down` at all - `heighliner up` on
-its own rebuilds and restarts while the database survives. If you do use `down`,
+Restarting the application does not require `down` at all - stop your one
+`heighliner -av up` session and start it once more, and the database survives.
+If you do use `down`,
 `down` then `up` then `db_reset` is one unit of work; leaving it half-done
 leaves the environment in a state the user did not ask for.
 
@@ -58,8 +59,11 @@ A `Steerfile` may declare extra containers:
 service :redis, image: "redis:7"
 ```
 
-They start and stop with the app. They are reachable from the app container by
-the name `<env>-<service>`, not by `localhost`.
+They are started by `up` (only if not already running) and **stopped when an
+attached session's app exits** - which is also what happens to a running
+session when a second `up` kills its app container. Keep one session per
+project; see "ONE session at a time" in the main skill. They are reachable
+from the app container by the name `<env>-<service>`, not by `localhost`.
 
 ## Reaching things
 

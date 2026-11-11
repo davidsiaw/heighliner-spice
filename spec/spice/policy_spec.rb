@@ -87,7 +87,11 @@ RSpec.describe Spice::Policy do
     end
 
     it 'offers the narrower command that usually solves it instead of a shutdown' do
-      expect(described_class.new(['shutdown']).refusal).to include('`heighliner up` on its own')
+      expect(described_class.new(['shutdown']).refusal).to include('start it once more')
+    end
+
+    it 'warns that a second up beside a running session stops its services' do
+      expect(described_class.new(['shutdown']).refusal).to include('never a second `up`')
     end
 
     it 'does not suggest down as a restart, which would discard the database' do

@@ -23,8 +23,10 @@ module Spice
       'shutdown' => {
         because: 'stops the shared proxy, DNS and browser containers that every project on this ' \
                  'server depends on',
-        instead: 'Restarting just this application is usually what is actually needed, and ' \
-                 '`heighliner up` on its own does that. Avoid `heighliner down` unless you mean to ' \
+        instead: 'Restarting just this application is usually what is actually needed: stop ' \
+                 'your one `heighliner -av up` session, wait for it to exit, then start it once ' \
+                 'more -- never a second `up` beside it, which makes the first session stop its ' \
+                 'services. Avoid `heighliner down` unless you mean to ' \
                  'discard the database. If the shared containers really do need restarting, say so ' \
                  'and ask; it takes the user seconds.'
       },
