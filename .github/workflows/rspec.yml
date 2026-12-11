@@ -24,5 +24,9 @@ jobs:
       with:
         ruby-version: ${{ matrix.ruby }}
         bundler-cache: true
+    # The integration specs start server.rb as the image does, outside bundler,
+    # so webrick must be a system gem there too (see the Dockerfile).
+    - name: Install webrick as the image does
+      run: gem install webrick --no-document
     - name: Run rspec
       run: bundle exec rspec

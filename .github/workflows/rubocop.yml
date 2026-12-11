@@ -16,7 +16,7 @@ jobs:
     - uses: actions/checkout@v7
     - uses: ruby/setup-ruby@v1
       with:
-        ruby-version: '3.4'
+        ruby-version: '4.0'
         bundler-cache: true
     # The whole tree, not only changed files: spice has no offences and no
     # suppressions, and the point is to keep it that way.
