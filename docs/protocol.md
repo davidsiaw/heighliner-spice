@@ -102,12 +102,28 @@ The session ends when any of these happens:
 | Event | Result |
 |---|---|
 | the child closes the pty | read raises `EOFError`/`Errno::EIO`; server sends `EXIT` |
-| the client disconnects | server sends SIGTERM to the child, then reaps it |
+| the client disconnects | server sends SIGTERM to the child, waits up to 30 s for it to exit, then sends SIGKILL; then reaps it |
+| the client vanishes without disconnecting | TCP keepalive notices within about a minute; then as for a disconnect |
 | the request is rejected | server sends `ERROR` and closes |
 
 Killing the child on client disconnect is deliberate. A sandbox that dies
 mid-command would otherwise leave `docker run -ti` running forever with nobody
 watching it. The cost is that a dropped connection aborts a long build.
+
+The 30 s grace (`Command::GRACE`) is for heighliner's own cleanup: on SIGTERM an
+attached `up` removes its app container and stops its services, which takes a
+few `docker` calls. SIGKILL only bounds a child that hangs, so a stuck command
+cannot hold its session thread forever. Only the child itself is signalled;
+anything it started in the same process group is hung up by the kernel when the
+child, the pty's session leader, exits.
+
+A sandbox can also disappear without its connection being closed, for example
+when it is killed hard or the host sleeps. Nothing then arrives on the socket,
+so every accepted connection has TCP keepalive on (`Listener.keepalive!`: idle
+30 s, then 3 probes 10 s apart). A dead peer makes the next read fail with
+`ETIMEDOUT`, which the channel treats like a reset. A live but quiet client
+answers the probes and is unaffected. The timings use Linux socket options; on
+other systems only the system's default keepalive (about two hours) applies.
 
 Exit codes pass through unchanged. A child killed by a signal reports
 `128 + signal`, so an interrupted command exits `130` exactly as it would

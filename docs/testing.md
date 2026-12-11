@@ -10,7 +10,13 @@ bundle exec rspec
 bundle exec rubocop
 ```
 
-Neither needs docker nor a heighliner install.
+Neither needs docker nor a heighliner install. Having one does not get in the
+way either: a sandbox has the spice client on PATH as `heighliner`, and a dev
+machine may have the gem's binstub. The integration specs start the server as
+the image does (`ruby server.rb`, outside bundler, with the absolute
+`RbConfig.ruby`), so the fake in `spec/support/bin` is always the `heighliner`
+it finds. Under `bundle exec`, bundler would otherwise put its gem bin dir in
+front of the fake. See `spec/support/spice_server.rb`.
 
 ---
 

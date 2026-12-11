@@ -1,6 +1,6 @@
 ---
 name: heighliner
-description: Boot, run and test a Heighliner (formerly kaiser) app from this sandbox - ANY project containing a Kaiserfile, Steerfile, Heighliner.config or heighliner.config. Read this before doing anything that needs the app's runtime - starting it, running rspec / rubocop / migrations / any test suite, hitting an endpoint, resetting the database, reading logs. Start it ONCE with `heighliner -av up` in the background and run everything else through `heighliner login`; if that first `up` fails, ask the user to run `heighliner up -av` on the host (it may need their credentials); never install the project's Ruby, gems, database or Redis in the sandbox. There is no docker socket on purpose; heighliner is proxied to a spice server that has one.
+description: Boot, run and test a Heighliner (formerly kaiser) app from this sandbox - ANY project containing a Kaiserfile, Steerfile, Heighliner.config or heighliner.config. Read this before doing anything that needs the app's runtime - starting it, running rspec / rubocop / migrations / any test suite, hitting an endpoint, resetting the database, reading logs. Start it ONCE with `heighliner -av up` in the background and run everything else through `heighliner login` (anything with a flag or shell syntax as one heredoc-built `bash -lc '...'` argument, see "Running commands inside the app container"); if that first `up` fails, ask the user to run `heighliner up -av` on the host (it may need their credentials); never install the project's Ruby, gems, database or Redis in the sandbox. There is no docker socket on purpose; heighliner is proxied to a spice server that has one.
 ---
 
 # Heighliner in this sandbox
@@ -74,6 +74,14 @@ background, in its own session, with its output in a log file:
 #    means the project needs `heighliner init` first (the user's to run).
 heighliner login true && echo ALREADY_UP
 
+# 0b. Nothing running? Snapshot the database before your first `up` in this
+#     sandbox. A released heighliner older than 0.11 DELETES the database on
+#     the first `up` on a branch with no saved default (see "Branches" in
+#     references/workflows.md). This takes seconds and is harmless otherwise.
+#     If that `up` then comes back with an empty database, restore with
+#     `heighliner db_load before-first-up` and say so.
+heighliner db_save before-first-up
+
 # 1. Start it exactly once. setsid keeps it alive if a later tool call is
 #    cancelled or times out; the PID is how you stop it cleanly later.
 setsid heighliner -av up > /tmp/heighliner-up.log 2>&1 < /dev/null &
@@ -88,6 +96,10 @@ Attached mode does **not** wait for the app to answer HTTP the way a plain `up`
 does, so readiness is yours to check: the app server's "Listening on ..." line
 in the log, or the app answering by hostname (below). If the app dies, the
 background `heighliner` exits on its own and the log shows why.
+
+(Every command in this skill that runs something inside the container uses the
+heredoc form in "Running commands inside the app container". Read that before
+your first `heighliner login` with a flag or a quote in it.)
 
 This background job is the one sanctioned exception to "background is a last
 resort": the session owns the services, so it has to outlive your tool calls.
@@ -126,10 +138,21 @@ second `up` while a session is running:
 2. the first session sees its app exit and stops the services -- Redis included
    -- that the second session has just started using.
 
-The symptom does not look like heighliner at all: `Connection refused` to
-`<env>-redis` (or another service), e.g. on `/sidekiq`. With the service
-container gone, its name falls through to the `*.<suffix>` wildcard DNS and
-resolves to the proxy, so you get *refused* rather than *does not resolve*.
+The symptom does not look like heighliner at all. The app logs a lookup or
+connection failure for a service or the database, e.g. on `/sidekiq`:
+
+- `getaddrinfo: Name does not resolve (redis://<env>-redis:6379)`
+- `could not translate host name "<env>-db"`
+- `Connection refused` to `<env>-redis`
+
+Which one you get depends on the project's DNS. All three mean the same thing:
+the service container is gone. The log of the session that lost it shows
+`Stopping service: ...` and then `Cleaning up...`.
+
+Newer heighliner records which session owns the environment, so a replaced
+session prints `Another session has taken over this environment; leaving its
+services alone.` and stops nothing. Do not count on that: follow the rule
+below regardless.
 
 So: never run `up`, `up -a` or `attach` while a session is alive -- not to
 "restart", not "just in case", not in the foreground to see output. Source edits
@@ -138,24 +161,60 @@ need no restart in attached mode. Only a changed `Dockerfile`, `Steerfile` /
 
 ### Restarting
 
-Stop the session you started, wait until it is gone, then start ONE new one:
+Stop the session you started, wait until **the app container** is gone, then
+start ONE new one:
 
 ```sh
 p=$(cat /tmp/heighliner-up.pid)
 kill "$p"
-# Wait until it has really exited. Not `kill -0`: PID 1 here does not reap
-# orphans, so the dead process lingers as a zombie and `kill -0` says "alive".
-for i in $(seq 60); do ps -o stat= -p "$p" 2>/dev/null | grep -qv '^Z' || break; sleep 1; done
-setsid heighliner -av up > /tmp/heighliner-up.log 2>&1 < /dev/null &
-echo $! > /tmp/heighliner-up.pid
+# Wait for the session to end on the spice server, not just here: the app
+# container must be gone. Waiting for the local PID is not enough, because the
+# server side can outlive it.
+for i in $(seq 30); do heighliner login true >/dev/null 2>&1 || break; sleep 2; done
+heighliner login true >/dev/null 2>&1 && echo STILL_UP
 ```
 
-Starting the new one *before* the old one has exited is the bug above.
+- **No `STILL_UP`:** start the new session:
+
+  ```sh
+  setsid heighliner -av up > /tmp/heighliner-up.log 2>&1 < /dev/null &
+  echo $! > /tmp/heighliner-up.pid
+  ```
+
+- **`STILL_UP` after killing a session you started** (its PID was in your
+  file): on the heighliner released today, a killed session leaves its app
+  container running; newer heighliner removes it. The container is your own
+  leftover, so start the new session as above: it replaces that container. The
+  log check below catches the teardown this can cause.
+- **`STILL_UP` and you started no session in this sandbox:** the container
+  belongs to the user's terminal, another sandbox, or a session whose sandbox
+  died. Do not start an `up` over it. Say what you found and ask. (A current
+  spice server ends the session of a vanished sandbox by itself within a minute
+  or two, so checking once more shortly is reasonable.)
+
+Once the new session is running, check its log for the teardown, with `-a`
+because the log contains NUL bytes and plain `grep` only says "binary file
+matches":
+
+```sh
+grep -a -E 'Stopping service:|Cleaning up\.\.\.|Another session has taken over' /tmp/heighliner-up.log
+```
+
+- **Nothing, or only `Another session has taken over`:** the restart is clean.
+  The second line comes from the *old* session, which correctly left your
+  services alone.
+- **`Stopping service:` and `Cleaning up...` while the app should be running:**
+  the new session was torn down. Restart once more with the same steps. If it
+  happens again, stop and report it; do not keep looping.
+
+Starting the new session *before* the old app container has gone is the bug
+above.
 
 ### Services were stopped anyway
 
-`Connection refused` to `<env>-redis` and friends: make sure only one session
-exists, then restart it as above. `up` starts any service container that is not
+Any of the three symptoms above (`Name does not resolve`, `could not translate
+host name`, `Connection refused`) for `<env>-redis`, `<env>-db` and friends: make
+sure only one session exists, then restart it as above. `up` starts any service container that is not
 running. **Do not reach for `heighliner down`** -- it is not needed to bring
 services back, and it deletes the database volume (see "When something is
 wrong"). If the session that stopped them is not yours (the user's terminal,
@@ -168,7 +227,7 @@ do not assume `lvh.me`**. The attached `up` prints its `docker run` line, which
 carries the full hostname, so read it off the log:
 
 ```sh
-host=$(grep -o 'VIRTUAL_HOST=[^ ]*' /tmp/heighliner-up.log | head -1 | cut -d= -f2)
+host=$(grep -ao 'VIRTUAL_HOST=[^ ]*' /tmp/heighliner-up.log | head -1 | cut -d= -f2)
 curl -sS -o /dev/null -w '%{http_code}\n' "http://$host"
 ```
 
@@ -186,23 +245,65 @@ Prefer it over guessing ports - `-p` bindings are on the host, not here.
 This is where all the project's work happens: tests, linters, migrations,
 generators, gem installs. They need the session above to be running.
 
-```sh
-heighliner login bundle exec rspec
-heighliner login bundle exec rubocop
-heighliner login bin/rails db:migrate
-heighliner root apk add --no-cache curl     # as root -- only when it truly needs root
-```
-
 Use `login`. Use `root` only for what genuinely needs root inside the
 container (a system package), and say why.
 
-**Anything with shell syntax goes in ONE quoted string.** heighliner joins the
-args with spaces and hands them to a shell on the spice server, so an unquoted
-`&&`, `|`, `;`, `>` or `$VAR` runs *outside* the container:
+### The one way to run a command: a heredoc into `bash -lc '...'`
+
+Use this for **every** command that has a flag, a quote, `$`, `( )`, `&&`, `;`,
+`|`, `>` or `VAR=x` in it, and that is most of them. Copy it as is and change
+only the lines between the `EOF`s:
 
 ```sh
-heighliner login "bash -lc 'bundle exec rspec && bundle exec rubocop'"   # right
-heighliner login bash -lc 'bundle exec rspec && bundle exec rubocop'     # WRONG: && runs on the server
+script=$(cat <<'EOF'
+cd spec && RAILS_ENV=test bundle exec rspec -fd --tag focus; echo "exit=$?"
+EOF
+)
+heighliner login "bash -lc '$script'"
+```
+
+- The quoted `<<'EOF'` means this sandbox's shell leaves the script alone: no
+  `$`, `$(...)` or quote is expanded here.
+- The whole command reaches heighliner as **one** argument, so heighliner
+  cannot read its flags (`-fd`, `-c`, `--test`) or its words (see below).
+- Inside the container, `bash -lc` runs it with the login environment (PATH,
+  rbenv/mise and so on).
+- **The one rule:** the script must not contain a single quote `'`. Use double
+  quotes instead: `psql -c "select version()"`. If you really need `'`, see
+  "Longer scripts" below.
+- Put `echo "exit=$?"` last when you need the exit status of something that is
+  not the last command.
+- `root` works the same way: `heighliner root "bash -lc '$script'"`.
+- No bash in the image (`executable file not found` for `bash`, common on
+  alpine)? Use `sh -lc` in exactly the same place.
+
+This form behaves identically on every heighliner version. Plain forms do not:
+
+| What you typed | What older heighliner does |
+|---|---|
+| `heighliner login bundle exec rspec -fd` | `Error: unknown argument '-f'`: heighliner reads `-fd` as its own flag |
+| `heighliner login psql -c 'select version()'` | Same: `-c` is taken. Without flags, `( )` gives `sh: Syntax error: "(" unexpected` |
+| `heighliner login RAILS_ENV=test rspec` | `exec: "RAILS_ENV=test": executable file not found` |
+| `heighliner login 'a && b'` | `b` runs **on the spice server**, not in the container |
+| `heighliner login echo down` | **runs `heighliner down`**, which deletes the database. Any word that is a subcommand (`up`, `down`, `init`, `db_reset`...) is picked up from anywhere on the line |
+| `heighliner login -- bundle exec rspec -fd` | Works, but `--` does not stop the subcommand word problem above. Do not rely on it |
+
+A command of plain words with no flags, such as `heighliner login bundle exec
+rspec` or `heighliner login bin/rails db:migrate`, is safe as it is. The
+precheck `heighliner login true` is safe too. For anything else, use the heredoc.
+
+### Longer scripts, or ones that need `'`
+
+Write the script to a file inside the project, run it through the same form, and
+delete it afterwards. It must be under a directory the app container mounts
+(`tmp/` usually is), and **it must not be left for rubocop or git to find**:
+
+```sh
+cat > tmp/agent-run.sh <<'EOF'
+set -e
+bundle exec rails runner 'puts User.count'
+EOF
+heighliner login "bash -lc 'bash tmp/agent-run.sh'"; rm -f tmp/agent-run.sh
 ```
 
 You are not attached to a terminal, so **never run a command that waits for
@@ -218,10 +319,19 @@ so bound it: `timeout 20 heighliner logs`.
 
 To restart, follow "Restarting" above. Never a second `up`.
 
-If `heighliner` itself fails with `Tool not installed for shim: ruby`, the
-stand-in client (a small Ruby script) is hitting the project's pinned Ruby
-through mise. `mise install ruby` (usually a prebuilt download, seconds) fixes the *client*; it is
-not a licence to run the project here.
+If `heighliner` itself fails with `Tool not installed for shim: ruby`, or with
+mise saying a `mise.toml` is `not trusted`, the stand-in client (a small Ruby
+script) has picked up the *project's* Ruby through mise. Current clients choose
+their own Ruby and do not hit this; an older one does. Run it with the
+sandbox's own Ruby instead:
+
+```sh
+"$(cd / && mise which ruby)" "$(command -v heighliner)" show http-suffix
+```
+
+Do **not** `mise trust` the user's repository and do not `mise install` the
+project's Ruby to get past this: both change things that are not yours, and
+neither is a licence to run the project here.
 
 **`heighliner down` is destructive to development data by design.** It stops
 the app and database and deletes the database volume, and the next `up` does
@@ -247,7 +357,9 @@ heighliner db_save <name>   # snapshot current state
 heighliner db_load <name>   # restore a snapshot
 ```
 
-Snapshots are per git branch. See
+Snapshots are per git branch; the database volume is not. On a heighliner
+older than 0.11 the first `up` on a branch without a saved default deletes
+the database, which is why "Start the system" snapshots first. See
 [references/workflows.md](references/workflows.md) for environments, services
 and branch behaviour.
 

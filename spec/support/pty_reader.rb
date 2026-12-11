@@ -9,4 +9,11 @@ module PtyReader
   rescue Errno::EIO, IOError
     out
   end
+
+  # Reads until a line matching pattern has arrived, for programs that keep running.
+  def read_until(io, pattern)
+    out = +''
+    out << io.readpartial(4096) until out.match?(pattern)
+    out
+  end
 end

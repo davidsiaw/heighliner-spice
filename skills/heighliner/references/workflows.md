@@ -15,10 +15,22 @@ directory fails and tells you the existing name; that is how you look it up.
 ## Branches
 
 Built images are tagged `heighliner:<env>-<git branch>`, and saved database
-states live under `<env>/<branch>/`. Switching branches and running
-`heighliner up` gives you a separate image and separate database state, with no
-extra work. It also means the first `up` after switching branches is a full
-rebuild.
+snapshots live under `<env>/<branch>/`. The first `up` after switching branches
+is therefore a full rebuild.
+
+The database itself is **one volume per environment, shared by all branches**.
+Only the snapshots are per branch. That matters on the first `up` on a branch
+that has no `default` snapshot yet (a new branch, or one never started here):
+
+- **heighliner released before 0.11:** that `up` **deletes the database volume**
+  and provisions a fresh one from the Steerfile's `db_reset_command`. Whatever
+  was in the database is gone.
+- **0.11 and later:** that `up` keeps the existing data and saves it as the
+  branch's `default`. `heighliner db_reset_hard` gives a fresh database on
+  purpose.
+
+The main skill's "Start the system" has the one-line snapshot that makes either
+case safe.
 
 ## Database state
 

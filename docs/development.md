@@ -137,6 +137,27 @@ Introducing a load-time dependency — a superclass in another file, or a consta
 assigned from one — would silently make alphabetical order load-bearing. If that
 day comes, Zeitwerk is the honest fix rather than hand-sorting requires.
 
+## Which Ruby
+
+`client/heighliner` starts as a few lines of `sh` and continues as Ruby from its
+`#!ruby` line, which `ruby -x` skips to. The shell part exists to choose the
+Ruby **without consulting the current directory**. The client always runs inside
+someone's project, and a version-manager shim there resolves the project's
+Ruby: one this machine often lacks (`Tool not installed for shim: ruby` after a
+`.ruby-version` bump), or one guarded by an untrusted `mise.toml`. Both used to
+stop the client before it ran, and the second tempted agents into `mise trust`
+on the user's repo.
+
+The order is:
+
+1. `SPICE_RUBY`, if set;
+2. `mise which ruby` run from `/`, which gives the machine's default Ruby;
+3. whatever `ruby` is on PATH.
+
+The client uses only the standard library, so any of these will do. The
+integration specs cover the first two cases with the real mise shims in front,
+as an agent's shell has them (they skip where mise is not installed).
+
 ## Tests
 
 ```sh

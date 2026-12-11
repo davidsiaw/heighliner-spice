@@ -12,11 +12,18 @@ module Spice
     # is interpolated, so nothing the client sent is ever parsed by the shell.
     SCRIPT = 'cd "$1" && shift && exec "$0" "$@"'
 
+    # How long a stopped command gets to clean up before it is killed. heighliner
+    # needs a few `docker kill`/`docker rm` calls to take down an attached
+    # session's app and services, so this is generous; it only bounds the case
+    # where something hangs.
+    GRACE = 30
+
     attr_reader :reader, :writer, :pid
 
-    def initialize(request, program: PROGRAM)
+    def initialize(request, program: PROGRAM, grace: GRACE)
       @request = request
       @program = program
+      @grace = grace
     end
 
     def start
@@ -66,17 +73,42 @@ module Spice
       nil
     end
 
-    def terminate
-      Process.kill('TERM', @pid)
+    # Only the program itself is signalled. Whatever it started in the same
+    # process group is hung up by the kernel when the program exits, as the
+    # session leader of the pty.
+    def terminate(signal = 'TERM')
+      Process.kill(signal, @pid)
     rescue Errno::ESRCH, RangeError
       nil
     end
 
+    # Waits out the grace period, then kills: a command that never exits would
+    # otherwise hold this session's thread, and its environment, forever.
     def reap
-      _, status = Process.waitpid2(@pid)
-      status.exitstatus || (128 + status.termsig.to_i)
+      status = wait_for_exit(@grace)
+      unless status
+        terminate('KILL')
+        status = Process.waitpid2(@pid).last
+      end
+      exit_code(status)
     rescue Errno::ECHILD
       0
+    end
+
+    # The exit status, or nil if the command is still running after seconds.
+    def wait_for_exit(seconds)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+      loop do
+        pid, status = Process.waitpid2(@pid, Process::WNOHANG)
+        return status if pid
+        return nil if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
+        sleep 0.05
+      end
+    end
+
+    def exit_code(status)
+      status.exitstatus || (128 + status.termsig.to_i)
     end
 
     def close

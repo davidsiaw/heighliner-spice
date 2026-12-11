@@ -1,8 +1,21 @@
-#!/usr/bin/env ruby
-# frozen_string_literal: true
-
+#!/bin/sh
 # Executable shim. Everything it does lives in spice_client/ so that it can be
 # tested; see spice/docs/development.md.
+#
+# Shell first, then Ruby from the `#!ruby` line on (`ruby -x` skips to it). The
+# shell part picks the Ruby without looking at the current directory, because
+# the client always runs inside somebody's project: a version-manager shim
+# there resolves the *project's* Ruby, which this machine often does not have
+# ("Tool not installed for shim: ruby"), or refuses an untrusted mise.toml.
+# The client needs only the standard library, so any Ruby will do.
+# SPICE_RUBY overrides; see docs/development.md#which-ruby.
+ruby="${SPICE_RUBY:-}"
+if [ -z "$ruby" ] && command -v mise >/dev/null 2>&1; then
+  ruby="$(cd / && mise which ruby 2>/dev/null)"
+fi
+exec "${ruby:-ruby}" -x "$0" "$@"
+#!ruby
+# frozen_string_literal: true
 
 # Safe only while nothing here is referenced at load time. See
 # docs/development.md#loading.

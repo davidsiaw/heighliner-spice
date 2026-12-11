@@ -13,6 +13,45 @@ RSpec.describe Spice do
       end
     end
 
+    # A sandbox shell has mise's shims first on PATH, and a shim picks its Ruby
+    # from the current directory, which for the client is always a project.
+    # rspec itself usually runs under mise with the real Ruby first, so put the
+    # shims back in front to see what an agent sees.
+    def shimmed_env(health, stream)
+      shims = File.join(ENV.fetch('MISE_DATA_DIR', File.expand_path('~/.local/share/mise')), 'shims')
+      skip 'needs mise shims to reproduce' unless File.executable?(File.join(shims, 'ruby'))
+      client_env(health, stream).merge('PATH' => "#{shims}:#{ENV.fetch('PATH', '')}")
+    end
+
+    it 'runs from a project that pins a Ruby this machine does not have' do
+      with_spice_server do |health, stream|
+        dir = Dir.mktmpdir
+        File.write("#{dir}/.ruby-version", "9.9.9\n")
+        out = IO.popen(shimmed_env(health, stream), [client_path, 'show'], chdir: dir, err: %i[child out], &:read)
+
+        expect(out).to include("cwd=#{dir}")
+      end
+    end
+
+    it 'runs from a project whose mise.toml has not been trusted' do
+      with_spice_server do |health, stream|
+        dir = Dir.mktmpdir
+        File.write("#{dir}/mise.toml", "[env]\nFOO = \"bar\"\n") # [env] is what needs trust
+        out = IO.popen(shimmed_env(health, stream), [client_path, 'show'], chdir: dir, err: %i[child out], &:read)
+
+        expect(out).to include("cwd=#{dir}")
+      end
+    end
+
+    it 'uses the Ruby named by SPICE_RUBY' do
+      with_spice_server do |health, stream|
+        env = client_env(health, stream).merge('SPICE_RUBY' => '/nonexistent/ruby')
+        IO.popen(env, [client_path, 'show'], err: %i[child out], &:read)
+
+        expect($CHILD_STATUS.exitstatus).to eq(127)
+      end
+    end
+
     it 'runs the command in the directory the client was invoked from' do
       with_spice_server do |health, stream|
         dir = Dir.mktmpdir

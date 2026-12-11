@@ -248,5 +248,44 @@ RSpec.describe Spice::Command do
 
       expect(command.reader).to be_closed
     end
+
+    it 'ends what the program started too, not just the program' do
+      allow(Spice::Config).to receive(:token).and_return('')
+      request = Spice::Request.new('argv' => ['parent'], 'cwd' => __dir__)
+      command = described_class.new(request, program: FAKE_HEIGHLINER).start
+      child = read_until(command.reader, /child=\d+\r?\n/)[/child=(\d+)/, 1].to_i
+
+      command.stop
+
+      expect(alive?(child)).to be false
+    end
+
+    it 'kills a program that ignores TERM once the grace period is over' do
+      allow(Spice::Config).to receive(:token).and_return('')
+      request = Spice::Request.new('argv' => ['stubborn'], 'cwd' => __dir__)
+      command = described_class.new(request, program: FAKE_HEIGHLINER, grace: 0.5).start
+      read_until(command.reader, /ready/)
+
+      code = Timeout.timeout(5) { command.stop }
+
+      expect(code).to eq(137)
+    end
+
+    it 'lets a program finish its cleanup within the grace period' do
+      allow(Spice::Config).to receive(:token).and_return('')
+      request = Spice::Request.new('argv' => ['cleaner'], 'cwd' => __dir__)
+      command = described_class.new(request, program: FAKE_HEIGHLINER, grace: 5).start
+      read_until(command.reader, /ready/)
+
+      expect(command.stop).to eq(0)
+    end
+  end
+
+  def alive?(pid)
+    Process.kill(0, pid)
+    # An exited child of an exited parent may linger as a zombie until init reaps it.
+    !File.read("/proc/#{pid}/stat").split[2].start_with?('Z')
+  rescue Errno::ESRCH, Errno::ENOENT
+    false
   end
 end

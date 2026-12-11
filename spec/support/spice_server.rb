@@ -15,12 +15,24 @@ module SpiceServer
     Process.wait(pid)
   end
 
+  # Started as the image starts it (`ruby server.rb`, no bundler), with the
+  # fake heighliner first on PATH. Under `bundle exec` the inherited
+  # RUBYOPT=-rbundler/setup would put the gem bin dir back in front of FAKE_BIN,
+  # and any real `heighliner` installed there would answer instead of the fake.
+  # RbConfig.ruby, not `ruby`, so a version manager's shim cannot reorder PATH
+  # either.
   def spawn_server(health, stream)
-    Process.spawn(
-      { 'PATH' => "#{FAKE_BIN}:#{ENV.fetch('PATH', '')}", 'SPICE_TOKEN' => TOKEN,
-        'SPICE_PORT' => health.to_s, 'SPICE_STREAM_PORT' => stream.to_s },
-      'ruby', "#{SPICE_ROOT}/server.rb", out: File::NULL, err: File::NULL
-    )
+    outside_bundler do
+      Process.spawn(
+        { 'PATH' => "#{FAKE_BIN}:#{ENV.fetch('PATH', '')}", 'SPICE_TOKEN' => TOKEN,
+          'SPICE_PORT' => health.to_s, 'SPICE_STREAM_PORT' => stream.to_s },
+        RbConfig.ruby, "#{SPICE_ROOT}/server.rb", out: File::NULL, err: File::NULL
+      )
+    end
+  end
+
+  def outside_bundler(&)
+    defined?(Bundler) ? Bundler.with_unbundled_env(&) : yield
   end
 
   # The real executable, exactly as a sandbox invokes it.

@@ -81,6 +81,13 @@ RSpec.describe SpiceWire::Channel do
       expect(described_class.new(mine).receive_frames).to be_nil
     end
 
+    it 'returns nil when keepalive has given up on a peer that vanished without closing' do
+      mine, = UNIXSocket.pair
+      allow(mine).to receive(:read_nonblock).and_raise(Errno::ETIMEDOUT)
+
+      expect(described_class.new(mine).receive_frames).to be_nil
+    end
+
     it 'returns nil on a closed socket' do
       mine, = UNIXSocket.pair
       mine.close

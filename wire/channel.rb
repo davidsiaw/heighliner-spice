@@ -30,7 +30,7 @@ module SpiceWire
       frames
     rescue IO::WaitReadable
       []
-    rescue IOError, Errno::ECONNRESET
+    rescue IOError, Errno::ECONNRESET, Errno::ETIMEDOUT # ETIMEDOUT: keepalive gave up on the peer
       nil
     end
 
